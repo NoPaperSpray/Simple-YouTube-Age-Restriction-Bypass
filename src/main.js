@@ -29,6 +29,7 @@ interceptObjectProperty('playerResponse', (obj, playerResponse) => {
     if (obj.response) processYtData(obj.response);
 
     playerResponse.unlocked = false;
+    processYtData(playerResponse);
 
     // If the script is executed too late and the bootstrap data has already been processed,
     // a reload of the player can be forced by creating a deep copy of the object.
