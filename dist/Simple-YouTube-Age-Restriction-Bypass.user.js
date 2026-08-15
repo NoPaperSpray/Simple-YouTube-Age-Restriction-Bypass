@@ -798,12 +798,13 @@
         let unlockedNextResponse = {};
 
         for (const strategy of unlockStrategies) {
-            if (strategy.skip) continue;
+            // Skip strategy if authentication is required and the user is not logged in
+            if (strategy.skip || strategy.requiresAuth && !isUserLoggedIn()) continue;
 
             info(`Trying Next Unlock Method ${strategy.name}`);
 
             try {
-                unlockedNextResponse = strategy.endpoint.getNext(strategy.payload, strategy.optionalAuth);
+                unlockedNextResponse = strategy.endpoint.getNext(strategy.payload, strategy.requiresAuth || strategy.optionalAuth);
             } catch (err) {
                 error(`Next unlock Method "${strategy.name}" failed with exception:`, err);
             }
@@ -817,7 +818,7 @@
     }
 
     function mergeNextResponse(originalNextResponse, unlockedNextResponse) {
-        var _unlockedNextResponse;
+        var _unlockedNextResponse, _originalNextResponse, _unlockedNextResponse2;
         if (isDesktop) {
             // Transfer WatchNextResults to original response
             originalNextResponse.contents.twoColumnWatchNextResults.secondaryResults = unlockedNextResponse.contents.twoColumnWatchNextResults.secondaryResults;
@@ -837,6 +838,30 @@
                 originalVideoSecondaryInfoRenderer.attributedDescription = unlockedVideoSecondaryInfoRenderer.attributedDescription;
             }
 
+            // Transfer comment section to original response
+            const originalCommentsSection = originalNextResponse.contents.twoColumnWatchNextResults.results.results.contents.find(
+                (x) => {
+                    var _x$itemSectionRendere;
+                    return ((_x$itemSectionRendere = x.itemSectionRenderer) === null || _x$itemSectionRendere === void 0 ? void 0 : _x$itemSectionRendere.targetId)
+                        === 'comments-section';
+                },
+            );
+            const unlockedCommentsSection = unlockedNextResponse.contents.twoColumnWatchNextResults.results.results.contents.find(
+                (x) => {
+                    var _x$itemSectionRendere2;
+                    return ((_x$itemSectionRendere2 = x.itemSectionRenderer) === null || _x$itemSectionRendere2 === void 0 ? void 0 : _x$itemSectionRendere2.targetId)
+                        === 'comments-section';
+                },
+            );
+
+            if (unlockedCommentsSection) {
+                if (originalCommentsSection) {
+                    originalCommentsSection.itemSectionRenderer.contents = unlockedCommentsSection.itemSectionRenderer.contents;
+                } else {
+                    originalNextResponse.contents.twoColumnWatchNextResults.results.results.contents.push(unlockedCommentsSection);
+                }
+            }
+
             return;
         }
 
@@ -849,13 +874,55 @@
             ? void 0
             : _unlockedNextResponse.find(
                 (x) => {
-                    var _x$itemSectionRendere;
-                    return ((_x$itemSectionRendere = x.itemSectionRenderer) === null || _x$itemSectionRendere === void 0 ? void 0 : _x$itemSectionRendere.targetId)
+                    var _x$itemSectionRendere3;
+                    return ((_x$itemSectionRendere3 = x.itemSectionRenderer) === null || _x$itemSectionRendere3 === void 0 ? void 0 : _x$itemSectionRendere3.targetId)
                         === 'watch-next-feed';
                 },
             );
 
         if (unlockedWatchNextFeed) originalNextResponse.contents.singleColumnWatchNextResults.results.results.contents.push(unlockedWatchNextFeed);
+
+        // Transfer comment section to original response (mobile)
+        const originalMobileCommentsSection = (_originalNextResponse = originalNextResponse.contents) === null || _originalNextResponse === void 0
+                || (_originalNextResponse = _originalNextResponse.singleColumnWatchNextResults) === null || _originalNextResponse === void 0
+                || (_originalNextResponse = _originalNextResponse.results) === null || _originalNextResponse === void 0
+                || (_originalNextResponse = _originalNextResponse.results) === null || _originalNextResponse === void 0
+                || (_originalNextResponse = _originalNextResponse.contents) === null || _originalNextResponse === void 0
+            ? void 0
+            : _originalNextResponse.find(
+                (x) => {
+                    var _x$itemSectionRendere4;
+                    return ((_x$itemSectionRendere4 = x.itemSectionRenderer) === null || _x$itemSectionRendere4 === void 0 ? void 0 : _x$itemSectionRendere4.targetId)
+                        === 'comments-section';
+                },
+            );
+        const unlockedMobileCommentsSection = (_unlockedNextResponse2 = unlockedNextResponse.contents) === null || _unlockedNextResponse2 === void 0
+                || (_unlockedNextResponse2 = _unlockedNextResponse2.singleColumnWatchNextResults) === null || _unlockedNextResponse2 === void 0
+                || (_unlockedNextResponse2 = _unlockedNextResponse2.results) === null || _unlockedNextResponse2 === void 0
+                || (_unlockedNextResponse2 = _unlockedNextResponse2.results) === null || _unlockedNextResponse2 === void 0
+                || (_unlockedNextResponse2 = _unlockedNextResponse2.contents) === null || _unlockedNextResponse2 === void 0
+            ? void 0
+            : _unlockedNextResponse2.find(
+                (x) => {
+                    var _x$itemSectionRendere5;
+                    return ((_x$itemSectionRendere5 = x.itemSectionRenderer) === null || _x$itemSectionRendere5 === void 0 ? void 0 : _x$itemSectionRendere5.targetId)
+                        === 'comments-section';
+                },
+            );
+
+        if (unlockedMobileCommentsSection) {
+            var _originalNextResponse2;
+            if (originalMobileCommentsSection) {
+                originalMobileCommentsSection.itemSectionRenderer.contents = unlockedMobileCommentsSection.itemSectionRenderer.contents;
+            } else if (
+                (_originalNextResponse2 = originalNextResponse.contents) !== null && _originalNextResponse2 !== void 0
+                && (_originalNextResponse2 = _originalNextResponse2.singleColumnWatchNextResults) !== null && _originalNextResponse2 !== void 0
+                && (_originalNextResponse2 = _originalNextResponse2.results) !== null && _originalNextResponse2 !== void 0
+                && (_originalNextResponse2 = _originalNextResponse2.results) !== null && _originalNextResponse2 !== void 0 && _originalNextResponse2.contents
+            ) {
+                originalNextResponse.contents.singleColumnWatchNextResults.results.results.contents.push(unlockedMobileCommentsSection);
+            }
+        }
 
         // Transfer video description to original response
         const originalStructuredDescriptionContentRenderer = originalNextResponse.engagementPanels
@@ -896,6 +963,29 @@
                         client: {
                             clientName,
                             clientVersion,
+                            hl,
+                            userInterfaceTheme,
+                        },
+                    },
+                    videoId,
+                    racyCheckOk: true,
+                    contentCheckOk: true,
+                },
+                endpoint: innertube,
+            },
+            /**
+             * Retrieve the sidebar, video description and comment section by using the WEB_CREATOR client in combination with user authentication
+             * Requires that the user is logged in. Can bypass the tightened age verification in the EU.
+             * See https://github.com/yt-dlp/yt-dlp/pull/600
+             */
+            {
+                name: 'Creator + Auth',
+                requiresAuth: true,
+                payload: {
+                    context: {
+                        client: {
+                            clientName: 'WEB_CREATOR',
+                            clientVersion: '1.20210909.07.00',
                             hl,
                             userInterfaceTheme,
                         },

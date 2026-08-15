@@ -1,5 +1,5 @@
 import * as logger from '../../logger.js';
-import { createDeepCopy, getYtcfgValue, isConfirmed, isDesktop, isEmbed } from '../../utils.js';
+import { createDeepCopy, getYtcfgValue, isConfirmed, isDesktop, isEmbed, isUserLoggedIn } from '../../utils.js';
 import innertube from '../innertube.js';
 import { lastPlayerUnlockReason, lastPlayerUnlockVideoId } from './player.js';
 import * as proxy from './proxy.js';
@@ -40,12 +40,13 @@ function getUnlockedNextResponse(videoId) {
     let unlockedNextResponse = {};
 
     for (const strategy of unlockStrategies) {
-        if (strategy.skip) continue;
+        // Skip strategy if authentication is required and the user is not logged in
+        if (strategy.skip || (strategy.requiresAuth && !isUserLoggedIn())) continue;
 
         logger.info(`Trying Next Unlock Method ${strategy.name}`);
 
         try {
-            unlockedNextResponse = strategy.endpoint.getNext(strategy.payload, strategy.optionalAuth);
+            unlockedNextResponse = strategy.endpoint.getNext(strategy.payload, strategy.requiresAuth || strategy.optionalAuth);
         } catch (err) {
             logger.error(`Next unlock Method "${strategy.name}" failed with exception:`, err);
         }
@@ -78,6 +79,22 @@ function mergeNextResponse(originalNextResponse, unlockedNextResponse) {
             originalVideoSecondaryInfoRenderer.attributedDescription = unlockedVideoSecondaryInfoRenderer.attributedDescription;
         }
 
+        // Transfer comment section to original response
+        const originalCommentsSection = originalNextResponse.contents.twoColumnWatchNextResults.results.results.contents.find(
+            (x) => x.itemSectionRenderer?.targetId === 'comments-section',
+        );
+        const unlockedCommentsSection = unlockedNextResponse.contents.twoColumnWatchNextResults.results.results.contents.find(
+            (x) => x.itemSectionRenderer?.targetId === 'comments-section',
+        );
+
+        if (unlockedCommentsSection) {
+            if (originalCommentsSection) {
+                originalCommentsSection.itemSectionRenderer.contents = unlockedCommentsSection.itemSectionRenderer.contents;
+            } else {
+                originalNextResponse.contents.twoColumnWatchNextResults.results.results.contents.push(unlockedCommentsSection);
+            }
+        }
+
         return;
     }
 
@@ -87,6 +104,22 @@ function mergeNextResponse(originalNextResponse, unlockedNextResponse) {
     );
 
     if (unlockedWatchNextFeed) originalNextResponse.contents.singleColumnWatchNextResults.results.results.contents.push(unlockedWatchNextFeed);
+
+    // Transfer comment section to original response (mobile)
+    const originalMobileCommentsSection = originalNextResponse.contents?.singleColumnWatchNextResults?.results?.results?.contents?.find(
+        (x) => x.itemSectionRenderer?.targetId === 'comments-section',
+    );
+    const unlockedMobileCommentsSection = unlockedNextResponse.contents?.singleColumnWatchNextResults?.results?.results?.contents?.find(
+        (x) => x.itemSectionRenderer?.targetId === 'comments-section',
+    );
+
+    if (unlockedMobileCommentsSection) {
+        if (originalMobileCommentsSection) {
+            originalMobileCommentsSection.itemSectionRenderer.contents = unlockedMobileCommentsSection.itemSectionRenderer.contents;
+        } else if (originalNextResponse.contents?.singleColumnWatchNextResults?.results?.results?.contents) {
+            originalNextResponse.contents.singleColumnWatchNextResults.results.results.contents.push(unlockedMobileCommentsSection);
+        }
+    }
 
     // Transfer video description to original response
     const originalStructuredDescriptionContentRenderer = originalNextResponse.engagementPanels
@@ -122,6 +155,29 @@ function getUnlockStrategies(videoId, lastPlayerUnlockReason) {
                     client: {
                         clientName,
                         clientVersion,
+                        hl,
+                        userInterfaceTheme,
+                    },
+                },
+                videoId,
+                racyCheckOk: true,
+                contentCheckOk: true,
+            },
+            endpoint: innertube,
+        },
+        /**
+         * Retrieve the sidebar, video description and comment section by using the WEB_CREATOR client in combination with user authentication
+         * Requires that the user is logged in. Can bypass the tightened age verification in the EU.
+         * See https://github.com/yt-dlp/yt-dlp/pull/600
+         */
+        {
+            name: 'Creator + Auth',
+            requiresAuth: true,
+            payload: {
+                context: {
+                    client: {
+                        clientName: 'WEB_CREATOR',
+                        clientVersion: '1.20210909.07.00',
                         hl,
                         userInterfaceTheme,
                     },
