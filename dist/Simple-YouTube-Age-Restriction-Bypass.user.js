@@ -815,6 +815,8 @@
                 return unlockedNextResponse;
             }
         }
+
+        return unlockedNextResponse;
     }
 
     function mergeNextResponse(originalNextResponse, unlockedNextResponse) {
@@ -974,18 +976,18 @@
                 endpoint: innertube,
             },
             /**
-             * Retrieve the sidebar, video description and comment section by using the WEB_CREATOR client in combination with user authentication
-             * Requires that the user is logged in. Can bypass the tightened age verification in the EU.
-             * See https://github.com/yt-dlp/yt-dlp/pull/600
+             * Retrieve the sidebar, video description and comment section by using the regular WEB client
+             * in combination with user authentication. The WEB_CREATOR client used for the player unlock
+             * does not return a `contents` property in /next responses at all.
              */
             {
-                name: 'Creator + Auth',
+                name: 'Web + Auth',
                 requiresAuth: true,
                 payload: {
                     context: {
                         client: {
-                            clientName: 'WEB_CREATOR',
-                            clientVersion: '1.20210909.07.00',
+                            clientName,
+                            clientVersion,
                             hl,
                             userInterfaceTheme,
                         },
@@ -1030,7 +1032,9 @@
 
     function isWatchNextSidebarEmpty(ytData) {
         var _ytData$response3, _response$contents2, _content$find;
-        const response = (_ytData$response3 = ytData.response) !== null && _ytData$response3 !== void 0 ? _ytData$response3 : ytData;
+        const response = (_ytData$response3 = ytData === null || ytData === void 0 ? void 0 : ytData.response) !== null && _ytData$response3 !== void 0
+            ? _ytData$response3
+            : ytData;
 
         if (isDesktop) {
             var _response$contents;
