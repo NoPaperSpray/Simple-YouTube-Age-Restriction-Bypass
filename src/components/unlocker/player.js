@@ -1,9 +1,10 @@
 import * as config from '../../config.js';
 import * as logger from '../../logger.js';
-import { createDeepCopy, getSignatureTimestamp, getYtcfgValue, isEmbed, isUserLoggedIn } from '../../utils.js';
+import { createDeepCopy, getSignatureTimestamp, getYtcfgValue, isConfirmed, isEmbed, isUserLoggedIn } from '../../utils.js';
 import innertube from '../innertube.js';
 import { isConfirmationRequired, requestConfirmation } from '../ui/errorScreen.js';
 import Toast from '../ui/toast.js';
+import * as proxy from './proxy.js';
 
 const messagesMap = {
     success: 'Age-restricted video successfully unlocked!',
@@ -44,12 +45,26 @@ export function unlockResponse(playerResponse) {
 
     const unlockedPlayerResponse = getUnlockedPlayerResponse(videoId, reason);
 
+    // account proxy error?
+    if (unlockedPlayerResponse.errorMessage) {
+        Toast.show(`${messagesMap.fail} (ProxyError)`, 10);
+        // Don't throw, since the error would propagate through the `playerResponse` property setter on the object prototype and break the page.
+        return;
+    }
+
     // check if the unlocked response isn't playable
     if (!VALID_PLAYABILITY_STATUSES.includes(unlockedPlayerResponse.playabilityStatus?.status)) {
         Toast.show(`${messagesMap.fail} (PlayabilityError)`, 10);
         // Don't throw, since the error would propagate through the `playerResponse` property setter on the object prototype and break the page.
         // See https://github.com/zerodytrash/Simple-YouTube-Age-Restriction-Bypass/issues/308
         return;
+    }
+
+    // if the video info was retrieved via proxy, store the URL params from the url-attribute to detect later if the requested video file (googlevideo.com) need a proxy.
+    if (unlockedPlayerResponse.proxied && unlockedPlayerResponse.streamingData?.adaptiveFormats) {
+        const cipherText = unlockedPlayerResponse.streamingData.adaptiveFormats.find((x) => x.signatureCipher);
+        const videoUrl = cipherText ? new URLSearchParams(cipherText).get('url') : unlockedPlayerResponse.streamingData.adaptiveFormats.find((x) => x.url);
+        lastProxiedGoogleVideoUrlParams = videoUrl ? new URLSearchParams(new window.URL(videoUrl).search) : null;
     }
 
     // Overwrite the embedded (preview) playabilityStatus with the unlocked one
@@ -105,6 +120,19 @@ function getUnlockedPlayerResponse(videoId, reason) {
                 unlockedPlayerResponse.responseContext = {
                     mainAppWebResponseContext: {
                         trackingParam: 'kx_fmPxhoPZRzgL8kzOwANUdQh8ZwHTREkw2UqmBAwpBYrzRgkuMsNLBwOcCE59TDtslLKPQ-SS',
+                    },
+                };
+            }
+
+            /**
+             * Workaround: Account proxy response currently does not include `playerConfig`
+             *
+             * Stays here until we rewrite the account proxy to only include the necessary and bare minimum response
+             */
+            if (strategy.payload.startTimeSecs && strategy.name === 'Account Proxy') {
+                unlockedPlayerResponse.playerConfig = {
+                    playbackStartConfig: {
+                        startSeconds: strategy.payload.startTimeSecs,
                     },
                 };
             }
@@ -249,6 +277,26 @@ function getUnlockStrategies(videoId, reason) {
                 contentCheckOk: true,
             },
             endpoint: innertube,
+        },
+        /**
+         * Retrieve the video info from an account proxy server.
+         * Session cookies of an age-verified Google account are stored on server side.
+         * See https://github.com/zerodytrash/Simple-YouTube-Age-Restriction-Bypass/tree/main/account-proxy
+         */
+        {
+            name: 'Account Proxy',
+            payload: {
+                videoId,
+                reason,
+                clientName,
+                clientVersion,
+                signatureTimestamp,
+                startTimeSecs,
+                hl,
+                isEmbed: +isEmbed,
+                isConfirmed: +isConfirmed,
+            },
+            endpoint: proxy,
         },
     ];
 }

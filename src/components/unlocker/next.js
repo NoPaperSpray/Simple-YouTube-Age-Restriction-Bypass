@@ -1,7 +1,8 @@
 import * as logger from '../../logger.js';
-import { createDeepCopy, getYtcfgValue, isDesktop } from '../../utils.js';
+import { createDeepCopy, getYtcfgValue, isConfirmed, isDesktop, isEmbed } from '../../utils.js';
 import innertube from '../innertube.js';
 import { lastPlayerUnlockReason, lastPlayerUnlockVideoId } from './player.js';
+import * as proxy from './proxy.js';
 
 let cachedNextResponse = {};
 
@@ -130,6 +131,24 @@ function getUnlockStrategies(videoId, lastPlayerUnlockReason) {
                 contentCheckOk: true,
             },
             endpoint: innertube,
+        },
+        /**
+         * Retrieve the sidebar and video description from an account proxy server.
+         * Session cookies of an age-verified Google account are stored on server side.
+         * See https://github.com/zerodytrash/Simple-YouTube-Age-Restriction-Bypass/tree/main/account-proxy
+         */
+        {
+            name: 'Account Proxy',
+            payload: {
+                videoId,
+                clientName,
+                clientVersion,
+                hl,
+                userInterfaceTheme,
+                isEmbed: +isEmbed,
+                isConfirmed: +isConfirmed,
+            },
+            endpoint: proxy,
         },
     ];
 }

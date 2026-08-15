@@ -46,11 +46,19 @@
     // Disable content warnings?
     let SKIP_CONTENT_WARNINGS = true;
 
+    // These are the proxy servers that are sometimes required to unlock videos with age restrictions.
+    // You can host your own account proxy instance. See https://github.com/zerodytrash/Simple-YouTube-Age-Restriction-Bypass/tree/main/account-proxy
+    // To learn what information is transferred, please read: https://github.com/zerodytrash/Simple-YouTube-Age-Restriction-Bypass#privacy
+    let ACCOUNT_PROXY_SERVER_HOST = 'https://youtube-proxy.zerody.one';
+    let VIDEO_PROXY_SERVER_HOST = 'https://ny.4everproxy.com';
+
     // WORKAROUND: Do not treeshake
     window[Symbol()] = {
         ENABLE_UNLOCK_CONFIRMATION_EMBED,
         ENABLE_UNLOCK_NOTIFICATION,
         SKIP_CONTENT_WARNINGS,
+        ACCOUNT_PROXY_SERVER_HOST,
+        VIDEO_PROXY_SERVER_HOST,
     };
 
     const logPrefix = '%cSimple-YouTube-Age-Restriction-Bypass:';
@@ -245,8 +253,8 @@
         return promise;
     }
 
-    const getPlayer = sendInnertubeRequest.bind(null, 'v1/player');
-    const getNext = sendInnertubeRequest.bind(null, 'v1/next');
+    const getPlayer$1 = sendInnertubeRequest.bind(null, 'v1/player');
+    const getNext$1 = sendInnertubeRequest.bind(null, 'v1/next');
 
     function sendInnertubeRequest(endpoint, payload, useAuth) {
         const xmlhttp = new XMLHttpRequest();
@@ -267,8 +275,8 @@
     }
 
     var innertube = {
-        getPlayer,
-        getNext,
+        getPlayer: getPlayer$1,
+        getNext: getNext$1,
     };
 
     const confirmationButtonId = 'confirmButton';
@@ -365,6 +373,64 @@
 
     var Toast = { show };
 
+    let nextResponseCache = {};
+
+    function getGoogleVideoUrl(originalUrl) {
+        return VIDEO_PROXY_SERVER_HOST + '/direct/' + btoa(originalUrl.toString());
+    }
+
+    function getPlayer(payload) {
+        // Also request the /next response if a later /next request is likely.
+        if (!nextResponseCache[payload.videoId] && !isMusic && !isEmbed) {
+            payload.includeNext = 1;
+        }
+
+        return sendRequest('getPlayer', payload);
+    }
+
+    function getNext(payload) {
+        // Next response already cached? => Return cached content
+        if (nextResponseCache[payload.videoId]) {
+            return nextResponseCache[payload.videoId];
+        }
+
+        return sendRequest('getNext', payload);
+    }
+
+    function sendRequest(endpoint, payload) {
+        const queryParams = new URLSearchParams(payload);
+        const proxyUrl = `${ACCOUNT_PROXY_SERVER_HOST}/${endpoint}?${queryParams}&client=js`;
+
+        try {
+            const xmlhttp = new XMLHttpRequest();
+            xmlhttp.open('GET', proxyUrl, false);
+            xmlhttp.send(null);
+
+            const proxyResponse = nativeJSONParse$1(xmlhttp.responseText);
+
+            // Mark request as 'proxied'
+            proxyResponse.proxied = true;
+
+            // Put included /next response in the cache
+            if (proxyResponse.nextResponse) {
+                nextResponseCache[payload.videoId] = proxyResponse.nextResponse;
+                delete proxyResponse.nextResponse;
+            }
+
+            return proxyResponse;
+        } catch (err) {
+            error(err, 'Proxy API Error');
+            return { errorMessage: 'Proxy Connection failed' };
+        }
+    }
+
+    var proxy = /*#__PURE__*/ Object.freeze({
+        __proto__: null,
+        getGoogleVideoUrl: getGoogleVideoUrl,
+        getNext: getNext,
+        getPlayer: getPlayer,
+    });
+
     const messagesMap = {
         success: 'Age-restricted video successfully unlocked!',
         fail: 'Unable to unlock this video 🙁 - More information in the developer console',
@@ -375,10 +441,17 @@
 
     let lastPlayerUnlockVideoId = null;
     let lastPlayerUnlockReason = null;
+
+    let lastProxiedGoogleVideoUrlParams;
     let cachedPlayerResponse = {};
 
+    function getLastProxiedGoogleVideoId() {
+        var _lastProxiedGoogleVid;
+        return (_lastProxiedGoogleVid = lastProxiedGoogleVideoUrlParams) === null || _lastProxiedGoogleVid === void 0 ? void 0 : _lastProxiedGoogleVid.get('id');
+    }
+
     function unlockResponse$1(playerResponse) {
-        var _playerResponse$video, _playerResponse$playa, _playerResponse$previ, _unlockedPlayerRespon;
+        var _playerResponse$video, _playerResponse$playa, _playerResponse$previ, _unlockedPlayerRespon, _unlockedPlayerRespon2;
         // Check if the user has to confirm the unlock first
         if (isConfirmationRequired()) {
             info('Unlock confirmation required.');
@@ -396,6 +469,13 @@
 
         const unlockedPlayerResponse = getUnlockedPlayerResponse(videoId, reason);
 
+        // account proxy error?
+        if (unlockedPlayerResponse.errorMessage) {
+            Toast.show(`${messagesMap.fail} (ProxyError)`, 10);
+            // Don't throw, since the error would propagate through the `playerResponse` property setter on the object prototype and break the page.
+            return;
+        }
+
         // check if the unlocked response isn't playable
         if (
             !VALID_PLAYABILITY_STATUSES.includes(
@@ -406,6 +486,16 @@
             // Don't throw, since the error would propagate through the `playerResponse` property setter on the object prototype and break the page.
             // See https://github.com/zerodytrash/Simple-YouTube-Age-Restriction-Bypass/issues/308
             return;
+        }
+
+        // if the video info was retrieved via proxy, store the URL params from the url-attribute to detect later if the requested video file (googlevideo.com) need a proxy.
+        if (
+            unlockedPlayerResponse.proxied && (_unlockedPlayerRespon2 = unlockedPlayerResponse.streamingData) !== null && _unlockedPlayerRespon2 !== void 0
+            && _unlockedPlayerRespon2.adaptiveFormats
+        ) {
+            const cipherText = unlockedPlayerResponse.streamingData.adaptiveFormats.find((x) => x.signatureCipher);
+            const videoUrl = cipherText ? new URLSearchParams(cipherText).get('url') : unlockedPlayerResponse.streamingData.adaptiveFormats.find((x) => x.url);
+            lastProxiedGoogleVideoUrlParams = videoUrl ? new URLSearchParams(new window.URL(videoUrl).search) : null;
         }
 
         // Overwrite the embedded (preview) playabilityStatus with the unlocked one
@@ -432,7 +522,7 @@
         let unlockedPlayerResponse = {};
 
         for (const strategy of unlockStrategies) {
-            var _unlockedPlayerRespon2;
+            var _unlockedPlayerRespon3;
             if (strategy.skip) continue;
 
             // Skip strategy if authentication is required and the user is not logged in
@@ -447,14 +537,14 @@
             }
 
             const isStatusValid = VALID_PLAYABILITY_STATUSES.includes(
-                (_unlockedPlayerRespon2 = unlockedPlayerResponse) === null || _unlockedPlayerRespon2 === void 0
-                    || (_unlockedPlayerRespon2 = _unlockedPlayerRespon2.playabilityStatus) === null || _unlockedPlayerRespon2 === void 0
+                (_unlockedPlayerRespon3 = unlockedPlayerResponse) === null || _unlockedPlayerRespon3 === void 0
+                    || (_unlockedPlayerRespon3 = _unlockedPlayerRespon3.playabilityStatus) === null || _unlockedPlayerRespon3 === void 0
                     ? void 0
-                    : _unlockedPlayerRespon2.status,
+                    : _unlockedPlayerRespon3.status,
             );
 
             if (isStatusValid) {
-                var _unlockedPlayerRespon3;
+                var _unlockedPlayerRespon4;
                 /**
                  * Workaround: https://github.com/zerodytrash/Simple-YouTube-Age-Restriction-Bypass/issues/191
                  *
@@ -465,14 +555,27 @@
                  */
                 if (
                     !unlockedPlayerResponse.trackingParams
-                    || !((_unlockedPlayerRespon3 = unlockedPlayerResponse.responseContext) !== null && _unlockedPlayerRespon3 !== void 0
-                        && (_unlockedPlayerRespon3 = _unlockedPlayerRespon3.mainAppWebResponseContext) !== null && _unlockedPlayerRespon3 !== void 0
-                        && _unlockedPlayerRespon3.trackingParam)
+                    || !((_unlockedPlayerRespon4 = unlockedPlayerResponse.responseContext) !== null && _unlockedPlayerRespon4 !== void 0
+                        && (_unlockedPlayerRespon4 = _unlockedPlayerRespon4.mainAppWebResponseContext) !== null && _unlockedPlayerRespon4 !== void 0
+                        && _unlockedPlayerRespon4.trackingParam)
                 ) {
                     unlockedPlayerResponse.trackingParams = 'CAAQu2kiEwjor8uHyOL_AhWOvd4KHavXCKw=';
                     unlockedPlayerResponse.responseContext = {
                         mainAppWebResponseContext: {
                             trackingParam: 'kx_fmPxhoPZRzgL8kzOwANUdQh8ZwHTREkw2UqmBAwpBYrzRgkuMsNLBwOcCE59TDtslLKPQ-SS',
+                        },
+                    };
+                }
+
+                /**
+                 * Workaround: Account proxy response currently does not include `playerConfig`
+                 *
+                 * Stays here until we rewrite the account proxy to only include the necessary and bare minimum response
+                 */
+                if (strategy.payload.startTimeSecs && strategy.name === 'Account Proxy') {
+                    unlockedPlayerResponse.playerConfig = {
+                        playbackStartConfig: {
+                            startSeconds: strategy.payload.startTimeSecs,
                         },
                     };
                 }
@@ -635,6 +738,26 @@
                 },
                 endpoint: innertube,
             },
+            /**
+             * Retrieve the video info from an account proxy server.
+             * Session cookies of an age-verified Google account are stored on server side.
+             * See https://github.com/zerodytrash/Simple-YouTube-Age-Restriction-Bypass/tree/main/account-proxy
+             */
+            {
+                name: 'Account Proxy',
+                payload: {
+                    videoId,
+                    reason,
+                    clientName,
+                    clientVersion,
+                    signatureTimestamp,
+                    startTimeSecs,
+                    hl,
+                    isEmbed: +isEmbed,
+                    isConfirmed: +isConfirmed,
+                },
+                endpoint: proxy,
+            },
         ];
     }
 
@@ -783,6 +906,24 @@
                 },
                 endpoint: innertube,
             },
+            /**
+             * Retrieve the sidebar and video description from an account proxy server.
+             * Session cookies of an age-verified Google account are stored on server side.
+             * See https://github.com/zerodytrash/Simple-YouTube-Age-Restriction-Bypass/tree/main/account-proxy
+             */
+            {
+                name: 'Account Proxy',
+                payload: {
+                    videoId,
+                    clientName,
+                    clientVersion,
+                    hl,
+                    userInterfaceTheme,
+                    isEmbed: +isEmbed,
+                    isConfirmed: +isConfirmed,
+                },
+                endpoint: proxy,
+            },
         ];
     }
 
@@ -880,23 +1021,45 @@
     };
 
     const nativeXhrOpen = XMLHttpRequest.prototype.open;
-    XMLHttpRequest.prototype.open = function(method, url) {
+    XMLHttpRequest.prototype.open = function(...args) {
+        let [method, url] = args;
         try {
-            if (typeof url === 'string' && url.indexOf('https://') !== -1) {
-                handleXhrOpen(method, url, this);
+            if (typeof url === 'string') {
+                if (url.indexOf('/') === 0) {
+                    url = window.location.origin + url;
+                }
+
+                if (url.indexOf('https://') !== -1) {
+                    const modifiedUrl = handleXhrOpen(method, url, this);
+
+                    if (modifiedUrl) {
+                        args[1] = modifiedUrl;
+                    }
+                }
             }
         } catch (err) {
             error(err, `Failed to intercept XMLHttpRequest.open()`);
         }
-        return nativeXhrOpen.apply(this, arguments);
+        return nativeXhrOpen.apply(this, args);
     };
 
-    Request = new Proxy(Request, {
+    const nativeRequest = window.Request;
+    window.Request = new Proxy(nativeRequest, {
         construct(target, args) {
-            const [url, options] = args;
+            let [url, options] = args;
             try {
-                if (typeof url === 'string' && url.indexOf('https://') !== -1) {
-                    handleFetchRequest(url, options);
+                if (typeof url === 'string') {
+                    if (url.indexOf('/') === 0) {
+                        url = window.location.origin + url;
+                    }
+
+                    if (url.indexOf('https://') !== -1) {
+                        const modifiedUrl = handleFetchRequest(url, options);
+
+                        if (modifiedUrl) {
+                            args[0] = modifiedUrl;
+                        }
+                    }
                 }
             } catch (err) {
                 error(err, `Failed to intercept Request()`);
@@ -1005,6 +1168,16 @@
     function handleXhrOpen(method, url, xhr) {
         const url_obj = new URL(url);
 
+        let proxyUrl = unlockGoogleVideo(url_obj);
+        if (proxyUrl) {
+            // Exclude credentials from XMLHttpRequest
+            Object.defineProperty(xhr, 'withCredentials', {
+                set: () => {},
+                get: () => false,
+            });
+            return proxyUrl.toString();
+        }
+
         if (url_obj.pathname.startsWith('/youtubei/')) {
             // Store auth headers in storage for further usage.
             attachGenericInterceptor(xhr, 'setRequestHeader', ([key, value]) => {
@@ -1033,7 +1206,16 @@
     function handleFetchRequest(url, requestOptions) {
         const url_obj = new URL(url);
 
-        if (url_obj.pathname.startsWith('/youtubei/') && requestOptions.headers) {
+        const newGoogleVideoUrl = unlockGoogleVideo(url_obj);
+        if (newGoogleVideoUrl) {
+            // Exclude credentials from Fetch Request
+            if (requestOptions.credentials) {
+                requestOptions.credentials = 'omit';
+            }
+            return newGoogleVideoUrl.toString();
+        }
+
+        if (url_obj.pathname.startsWith('/youtubei/') && requestOptions !== null && requestOptions !== void 0 && requestOptions.headers) {
             // Store auth headers in authStorage for further usage.
             for (const key in requestOptions.headers) {
                 if (GOOGLE_AUTH_HEADER_NAMES.includes(key)) {
@@ -1045,6 +1227,33 @@
         if (['/youtubei/v1/player', '/youtubei/v1/next'].includes(url_obj.pathname)) {
             // Add content check flags to player and next request (this will skip content warnings)
             requestOptions.body = setContentCheckOk(requestOptions.body);
+        }
+    }
+
+    function isGoogleVideoUrl(url) {
+        return url.host.includes('.googlevideo.com');
+    }
+
+    function isGoogleVideoUnlockRequired(googleVideoUrl, lastProxiedGoogleVideoId) {
+        const urlParams = new URLSearchParams(googleVideoUrl.search);
+        const hasGcrFlag = urlParams.get('gcr');
+        const wasUnlockedByAccountProxy = urlParams.get('id') === lastProxiedGoogleVideoId;
+
+        return hasGcrFlag && wasUnlockedByAccountProxy;
+    }
+
+    /**
+     * If the account proxy was used to retrieve the video info, the following applies:
+     * some video files (mostly music videos) can only be accessed from IPs in the same country as the innertube api request (/youtubei/v1/player) was made.
+     * to get around this, the googlevideo URL will be replaced with a web-proxy URL in the same country (US).
+     * this is only required if the "gcr=[countrycode]" flag is set in the googlevideo-url...
+     * @returns The rewitten url (if a proxy is required)
+     */
+    function unlockGoogleVideo(url) {
+        if (isGoogleVideoUrl(url)) {
+            if (isGoogleVideoUnlockRequired(url, getLastProxiedGoogleVideoId())) {
+                return getGoogleVideoUrl(url);
+            }
         }
     }
 

@@ -3,6 +3,7 @@ import './config.js';
 import * as thumbnailFix from './components/thumbnailFix.js';
 import * as nextUnlocker from './components/unlocker/next.js';
 import * as playerUnlocker from './components/unlocker/player.js';
+import * as proxy from './components/unlocker/proxy.js';
 import * as config from './config.js';
 import * as logger from './logger.js';
 import { createDeepCopy, GOOGLE_AUTH_HEADER_NAMES } from './utils.js';
@@ -54,23 +55,45 @@ window.JSON.parse = function(...args) {
 };
 
 const nativeXhrOpen = XMLHttpRequest.prototype.open;
-XMLHttpRequest.prototype.open = function(method, url) {
+XMLHttpRequest.prototype.open = function(...args) {
+    let [method, url] = args;
     try {
-        if (typeof url === 'string' && url.indexOf('https://') !== -1) {
-            handleXhrOpen(method, url, this);
+        if (typeof url === 'string') {
+            if (url.indexOf('/') === 0) {
+                url = window.location.origin + url;
+            }
+
+            if (url.indexOf('https://') !== -1) {
+                const modifiedUrl = handleXhrOpen(method, url, this);
+
+                if (modifiedUrl) {
+                    args[1] = modifiedUrl;
+                }
+            }
         }
     } catch (err) {
         logger.error(err, `Failed to intercept XMLHttpRequest.open()`);
     }
-    return nativeXhrOpen.apply(this, arguments);
+    return nativeXhrOpen.apply(this, args);
 };
 
-Request = new Proxy(Request, {
+const nativeRequest = window.Request;
+window.Request = new Proxy(nativeRequest, {
     construct(target, args) {
-        const [url, options] = args;
+        let [url, options] = args;
         try {
-            if (typeof url === 'string' && url.indexOf('https://') !== -1) {
-                handleFetchRequest(url, options);
+            if (typeof url === 'string') {
+                if (url.indexOf('/') === 0) {
+                    url = window.location.origin + url;
+                }
+
+                if (url.indexOf('https://') !== -1) {
+                    const modifiedUrl = handleFetchRequest(url, options);
+
+                    if (modifiedUrl) {
+                        args[0] = modifiedUrl;
+                    }
+                }
             }
         } catch (err) {
             logger.error(err, `Failed to intercept Request()`);
@@ -166,6 +189,16 @@ function attachGenericInterceptor(obj, prop, onCall) {
 function handleXhrOpen(method, url, xhr) {
     const url_obj = new URL(url);
 
+    let proxyUrl = unlockGoogleVideo(url_obj);
+    if (proxyUrl) {
+        // Exclude credentials from XMLHttpRequest
+        Object.defineProperty(xhr, 'withCredentials', {
+            set: () => {},
+            get: () => false,
+        });
+        return proxyUrl.toString();
+    }
+
     if (url_obj.pathname.startsWith('/youtubei/')) {
         // Store auth headers in storage for further usage.
         attachGenericInterceptor(xhr, 'setRequestHeader', ([key, value]) => {
@@ -194,7 +227,16 @@ function handleXhrOpen(method, url, xhr) {
 function handleFetchRequest(url, requestOptions) {
     const url_obj = new URL(url);
 
-    if (url_obj.pathname.startsWith('/youtubei/') && requestOptions.headers) {
+    const newGoogleVideoUrl = unlockGoogleVideo(url_obj);
+    if (newGoogleVideoUrl) {
+        // Exclude credentials from Fetch Request
+        if (requestOptions.credentials) {
+            requestOptions.credentials = 'omit';
+        }
+        return newGoogleVideoUrl.toString();
+    }
+
+    if (url_obj.pathname.startsWith('/youtubei/') && requestOptions?.headers) {
         // Store auth headers in authStorage for further usage.
         for (const key in requestOptions.headers) {
             if (GOOGLE_AUTH_HEADER_NAMES.includes(key)) {
@@ -206,6 +248,33 @@ function handleFetchRequest(url, requestOptions) {
     if (config.SKIP_CONTENT_WARNINGS && ['/youtubei/v1/player', '/youtubei/v1/next'].includes(url_obj.pathname)) {
         // Add content check flags to player and next request (this will skip content warnings)
         requestOptions.body = setContentCheckOk(requestOptions.body);
+    }
+}
+
+function isGoogleVideoUrl(url) {
+    return url.host.includes('.googlevideo.com');
+}
+
+function isGoogleVideoUnlockRequired(googleVideoUrl, lastProxiedGoogleVideoId) {
+    const urlParams = new URLSearchParams(googleVideoUrl.search);
+    const hasGcrFlag = urlParams.get('gcr');
+    const wasUnlockedByAccountProxy = urlParams.get('id') === lastProxiedGoogleVideoId;
+
+    return hasGcrFlag && wasUnlockedByAccountProxy;
+}
+
+/**
+ * If the account proxy was used to retrieve the video info, the following applies:
+ * some video files (mostly music videos) can only be accessed from IPs in the same country as the innertube api request (/youtubei/v1/player) was made.
+ * to get around this, the googlevideo URL will be replaced with a web-proxy URL in the same country (US).
+ * this is only required if the "gcr=[countrycode]" flag is set in the googlevideo-url...
+ * @returns The rewitten url (if a proxy is required)
+ */
+function unlockGoogleVideo(url) {
+    if (config.VIDEO_PROXY_SERVER_HOST && isGoogleVideoUrl(url)) {
+        if (isGoogleVideoUnlockRequired(url, playerUnlocker.getLastProxiedGoogleVideoId())) {
+            return proxy.getGoogleVideoUrl(url);
+        }
     }
 }
 
