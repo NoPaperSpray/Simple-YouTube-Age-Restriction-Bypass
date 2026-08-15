@@ -47,7 +47,9 @@ export function unlockResponse(playerResponse) {
     // check if the unlocked response isn't playable
     if (!VALID_PLAYABILITY_STATUSES.includes(unlockedPlayerResponse.playabilityStatus?.status)) {
         Toast.show(`${messagesMap.fail} (PlayabilityError)`, 10);
-        throw new Error(`Player Unlock Failed, playabilityStatus: ${unlockedPlayerResponse.playabilityStatus?.status}`);
+        // Don't throw, since the error would propagate through the `playerResponse` property setter on the object prototype and break the page.
+        // See https://github.com/zerodytrash/Simple-YouTube-Age-Restriction-Bypass/issues/308
+        return;
     }
 
     // Overwrite the embedded (preview) playabilityStatus with the unlocked one
@@ -57,6 +59,8 @@ export function unlockResponse(playerResponse) {
 
     // Transfer all unlocked properties to the original player response
     Object.assign(playerResponse, unlockedPlayerResponse);
+
+    playerResponse.unlocked = true;
 
     Toast.show(messagesMap.success);
 

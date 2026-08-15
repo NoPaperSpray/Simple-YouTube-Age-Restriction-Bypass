@@ -16,15 +16,24 @@ import { createDeepCopy, GOOGLE_AUTH_HEADER_NAMES } from './utils.js';
  * This is achieved by defining a descriptor on the object prototype for that property, which affects any object with a `playerResponse` property.
  */
 interceptObjectProperty('playerResponse', (obj, playerResponse) => {
+    // Only process age-restricted player responses.
+    // YouTube also assigns the `playerResponse` property to other objects (e.g. for the comment section or on scroll),
+    // which must not be touched, otherwise the page breaks. See https://github.com/zerodytrash/Simple-YouTube-Age-Restriction-Bypass/issues/308
+    if (!playerUnlocker.isAgeRestricted(playerResponse)) {
+        return playerResponse;
+    }
+
     logger.info(`playerResponse property set, contains sidebar: ${!!obj.response}`);
 
     // The same object also contains the sidebar data and video description
     if (obj.response) processYtData(obj.response);
 
+    playerResponse.unlocked = false;
+
     // If the script is executed too late and the bootstrap data has already been processed,
     // a reload of the player can be forced by creating a deep copy of the object.
     // This is especially relevant if the userscript manager does not handle the `@run-at document-start` correctly.
-    return processYtData(playerResponse) ? createDeepCopy(playerResponse) : playerResponse;
+    return playerResponse.unlocked ? createDeepCopy(playerResponse) : playerResponse;
 });
 
 // The global `ytInitialData` variable can be modified on the fly.
@@ -36,28 +45,24 @@ window.addEventListener('DOMContentLoaded', () => {
     }
 });
 
-JSON.parse = new Proxy(JSON.parse, {
-    construct(target, args) {
-        const data = Reflect.construct(target, args);
-        processYtData(data);
-        return data;
-    },
-});
+const nativeJSONParse = JSON.parse;
+window.JSON.parse = function(...args) {
+    const data = nativeJSONParse.apply(this, args);
+    processYtData(data);
+    return data;
+};
 
-XMLHttpRequest.prototype.open = new Proxy(XMLHttpRequest.prototype.open, {
-    construct(target, args) {
-        const [method, url] = args;
-        try {
-            if (typeof url === 'string' && url.indexOf('https://') !== -1) {
-                handleXhrOpen(method, url, this);
-            }
-        } catch (err) {
-            logger.error(err, `Failed to intercept XMLHttpRequest.open()`);
+const nativeXhrOpen = XMLHttpRequest.prototype.open;
+XMLHttpRequest.prototype.open = function(method, url) {
+    try {
+        if (typeof url === 'string' && url.indexOf('https://') !== -1) {
+            handleXhrOpen(method, url, this);
         }
-
-        return Reflect.construct(target, args);
-    },
-});
+    } catch (err) {
+        logger.error(err, `Failed to intercept XMLHttpRequest.open()`);
+    }
+    return nativeXhrOpen.apply(this, arguments);
+};
 
 Request = new Proxy(Request, {
     construct(target, args) {
@@ -84,7 +89,9 @@ function processYtData(ytData) {
     }
 
     try {
-        if (nextUnlocker.isWatchNextObject(ytData) && nextUnlocker.isWatchNextSidebarEmpty(ytData)) {
+        // Only process the sidebar when a player has been unlocked before,
+        // otherwise similar structured data (e.g. comment continuations) would be processed and break the page.
+        if (playerUnlocker.lastPlayerUnlockVideoId && nextUnlocker.isWatchNextObject(ytData) && nextUnlocker.isWatchNextSidebarEmpty(ytData)) {
             nextUnlocker.unlockResponse(ytData);
         }
     } catch (err) {
